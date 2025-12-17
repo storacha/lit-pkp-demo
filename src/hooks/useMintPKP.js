@@ -1,15 +1,20 @@
+import { useCallback } from 'react';
 import { useState } from 'react';
-import { LitRelay } from '@lit-protocol/lit-auth-client';
-import { LIT_NETWORK } from '@lit-protocol/constants';
+import { LIT_CONFIG } from '../utils/lit';
 
 export function useMintPKP(isRecovery = false) {
   const [pkp, setPkp] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const mintPKP = async (authMethod) => {
+  const mintPKP = useCallback(async (authMethod, litClient) => {
     if (!authMethod) {
-      console.error('No auth method provided for PKP minting');
+      console.error('[useMintPKP] No auth method provided for PKP minting');
+      return;
+    }
+
+    if (!litClient) {
+      console.error('[useMintPKP] No litClient provided for PKP minting');
       return;
     }
 
@@ -18,45 +23,100 @@ export function useMintPKP(isRecovery = false) {
     setError(null);
 
     try {
-      const relayApiKey = import.meta.env.VITE_LIT_RELAY_API_KEY;
-      if (!relayApiKey) {
-        throw new Error('VITE_LIT_RELAY_API_KEY is not set. Please add it to your .env file and restart the dev server.');
+      // Check if PKP already exists for this auth method
+      console.log('[useMintPKP] Checking for existing PKPs...', {
+        authMethodType: authMethod.authMethodType,
+        hasAccessToken: !!authMethod.accessToken,
+        hasAuthMethodId: !!authMethod.authMethodId,
+        isRecovery
+      });
+
+      const { pkps } = await litClient.viewPKPsByAuthData({
+        authData: {
+          authMethodType: authMethod.authMethodType,
+          accessToken: authMethod.accessToken,
+          authMethodId: authMethod.authMethodId,
+        },
+        pagination: {
+          pageSize: 10,
+          cursor: null,
+        },
+      });
+
+      // If PKP exists, return it
+      if (pkps && pkps.length > 0) {
+        console.log('[useMintPKP] Found existing PKP:', pkps);
+        const selectedPkp = pkps[pkps.length - 1]; // Use the last PKP if multiple exist
+        const existingPKP = {
+          tokenId: selectedPkp.tokenId.toString(),
+          pkpPublicKey: selectedPkp.pubkey,
+          pkpEthAddress: selectedPkp.ethAddress,
+          isRecovery
+        };
+        console.log('[useMintPKP] Using existing PKP:', existingPKP);
+        setPkp(existingPKP);
+        return existingPKP;
       }
 
-      console.log('Initializing LitRelay client...', { isRecovery });
-      const litRelay = new LitRelay({
-        relayUrl: LitRelay.getRelayUrl(LIT_NETWORK.DatilDev),
-        relayApiKey,
-      });
-
-      console.log('Starting PKP minting process...', { 
+      // No existing PKP found, mint a new one
+      console.log('[useMintPKP] No existing PKP found, minting new one via Auth Service...');
+      console.log('[useMintPKP] Starting PKP minting process...', { 
         authMethodType: authMethod.authMethodType,
         isRecovery,
-        hasAccessToken: !!authMethod.accessToken
+        hasAccessToken: !!authMethod.accessToken,
+        hasAuthMethodId: !!authMethod.authMethodId
       });
 
-      const mintResult = await litRelay.mintPKPWithAuthMethods([authMethod], {
-        pkpPermissionScopes: [[1]], // This scope allows signing any data
+      const mintResult = await litClient.authService.mintWithAuth({
+        authData: {
+          authMethodType: authMethod.authMethodType,
+          accessToken: authMethod.accessToken,
+          authMethodId: authMethod.authMethodId,
+        },
+        scopes: ["sign-anything"],
+        authServiceBaseUrl: LIT_CONFIG.authServiceUrl
       });
 
-      console.log('PKP minting successful:', { 
-        tokenId: mintResult.pkpTokenId,
-        publicKey: mintResult.pkpPublicKey,
-        ethAddress: mintResult.pkpEthAddress,
+      console.log('[useMintPKP] PKP mint transaction submitted:', mintResult);
+
+      // Query again to get the PKP in the expected PKPData format
+      console.log('[useMintPKP] Querying for newly minted PKP...');
+      const { pkps: newPkps } = await litClient.viewPKPsByAuthData({
+        authData: {
+          authMethodType: authMethod.authMethodType,
+          accessToken: authMethod.accessToken,
+          authMethodId: authMethod.authMethodId,
+        },
+        pagination: {
+          pageSize: 10,
+          cursor: null,
+        },
+      });
+
+      if (!newPkps || newPkps.length === 0) {
+        throw new Error('PKP minting succeeded but PKP not found in query');
+      }
+
+      const selectedPkp = newPkps[newPkps.length - 1]; // Use the last PKP if multiple exist
+      console.log('[useMintPKP] Successfully retrieved newly minted PKP:', selectedPkp);
+      console.log('[useMintPKP] PKP minting successful:', {
+        tokenId: selectedPkp.tokenId.toString(),
+        pkpPublicKey: selectedPkp.pubkey,
+        ethAddress: selectedPkp.ethAddress,
         isRecovery
       });
 
       const pkp = {
-        tokenId: mintResult.pkpTokenId,
-        pkpPublicKey: mintResult.pkpPublicKey,
-        pkpEthAddress: mintResult.pkpEthAddress,
+        tokenId: selectedPkp.tokenId.toString(),
+        pkpPublicKey: selectedPkp.pubkey,
+        pkpEthAddress: selectedPkp.ethAddress,
         isRecovery
       };
 
       setPkp(pkp);
       return pkp;
     } catch (err) {
-      console.error('Error minting PKP:', err);
+      console.error('[useMintPKP] Error minting PKP:', err);
       setError(err);
       throw err;
     } finally {
@@ -64,7 +124,7 @@ export function useMintPKP(isRecovery = false) {
       // This ensures the loading spinner stays visible during the entire process
       setTimeout(() => setLoading(false), 100);
     }
-  };
+  }, [isRecovery]);
 
   return { pkp, loading, error, mintPKP };
 } 

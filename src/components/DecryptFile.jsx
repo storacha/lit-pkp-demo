@@ -5,7 +5,6 @@ import { useAuth } from "../context/AuthContext";
 import * as Proof from "@storacha/client/proof";
 import { parseLink } from "@ucanto/core";
 import DelegationDetails from "./DelegationDetails";
-import { getLitNodeClient } from '../utils/lit';
 import { Signer } from "@ucanto/principal/ed25519";
 
 // Spinner CSS (inline for simplicity)
@@ -43,13 +42,14 @@ export function DecryptFile() {
   );
   const [delegation, setDelegation] = useState("");
   const [delegationLoaded, setDelegationLoaded] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [parsedDelegations, setParsedDelegations] = useState(null);
   const {
     primaryPKP,
     primaryAuthMethod,
     recoveryPKP,
     recoveryAuthMethod,
+    services,
+    setupServices,
   } = useAuth();
   const [decrypterDid, setDecrypterDid] = useState(null);
   const {
@@ -95,7 +95,12 @@ export function DecryptFile() {
     setError("");
     setDecryptedUrl(null);
     setDecryptedContent("");
-    const litClient = await getLitNodeClient();
+
+    let litClient = services?.litClient;
+    if (!litClient) {
+      const s = await setupServices();
+      litClient = s?.litClient;
+    }
     const proof = await Proof.parse(delegation);
     const result = await proof.archive();
     if (result.error) {
@@ -104,6 +109,7 @@ export function DecryptFile() {
     }
     const link = parseLink(cid);
     const delegationData = result.ok;
+    console.log('primaryAuthMethod: ', primaryAuthMethod)
     await decryptFile(
       link,
       delegationData,
@@ -114,7 +120,11 @@ export function DecryptFile() {
   };
 
   const handleRecoveryDecrypt = async () => {
-    const litClient = await getLitNodeClient();
+    let litClient = services?.litClient;
+    if (!litClient) {
+      const s = await setupServices();
+      litClient = s?.litClient;
+    }
     const proof = await Proof.parse(delegation);
     const result = await proof.archive();
     if (result.error) {
