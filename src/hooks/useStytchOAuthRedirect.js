@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { useStytch } from "@stytch/react";
 import { StytchAuthFactorOtpProvider } from '@lit-protocol/lit-auth-client';
-import { getLitNodeClient } from '../utils/lit';
+import { useAuth } from '../context/AuthContext';
 
 export function useStytchOAuthRedirect() {
   const [authMethod, setAuthMethod] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const stytch = useStytch();
+  const { services, setupServices } = useAuth();
 
   const authenticateStytch = async (token) => {
     try {
@@ -19,14 +20,16 @@ export function useStytchOAuthRedirect() {
         session_duration_minutes: 60
       });
 
-      // Get Lit client
-      const litNodeClient = await getLitNodeClient();
+      // Prefer litClient from centralized services
+      let litNodeClient = services?.litClient;
+      if (!litNodeClient) {
+        const s = await setupServices();
+        litNodeClient = s?.litClient;
+      }
       
       // Create Stytch provider
       const provider = new StytchAuthFactorOtpProvider(
-        {
-          litNodeClient,
-        },
+        { litNodeClient },
         { appId: import.meta.env.VITE_STYTCH_PROJECT_ID },
         'email'
       );

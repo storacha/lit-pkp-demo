@@ -10,10 +10,16 @@ import {
 } from '@storacha/client/service';
 import { StoreMemory } from '@storacha/client/stores/memory';
 import * as Signer from '@ucanto/principal/ed25519';
+import { extract } from '@ucanto/core/delegation'
 import { create as createEncryptionClient } from '@storacha/encrypt-upload-client';
-import { BrowserCryptoAdapter } from '@storacha/encrypt-upload-client/browser';
+import { createGenericLitAdapter } from '@storacha/encrypt-upload-client/factories.node'
+import { useAuth } from '../context/AuthContext';
 
-const STORAGE_SERVICE_DID = 'did:web:web3.storage';
+/**
+ * The Storage Service Identifier which will verify the delegation.
+ */
+const STORAGE_SERVICE_DID = 'did:web:up.storacha.network';
+const STORAGE_SERVICE_URL = 'https://up.storacha.network';
 
 function useStorachaDecryptedDownload() {
   const [loading, setLoading] = useState(false);
@@ -22,6 +28,7 @@ function useStorachaDecryptedDownload() {
   const [decryptedContent, setDecryptedContent] = useState('');
   const clientRef = useRef(null);
   const [proof, setProof] = useState(null);
+  const { services, setupServices } = useAuth();
 
   // Helper to parse base64 CAR proof
   const parseProof = async (data) => {
@@ -37,13 +44,15 @@ function useStorachaDecryptedDownload() {
     const principal = Signer.parse(agentPk);
     const store = new StoreMemory();
     const serviceDID = DID.parse(STORAGE_SERVICE_DID);
+    const serviceURL = new URL(STORAGE_SERVICE_URL)
     const serviceConf = {
-      access: accessServiceConnection({ id: serviceDID }),
-      upload: uploadServiceConnection({ id: serviceDID }),
-      filecoin: filecoinServiceConnection({ id: serviceDID }),
+      access: accessServiceConnection({ id: serviceDID, url: serviceURL }),
+      upload: uploadServiceConnection({ id: serviceDID, url: serviceURL }),
+      filecoin: filecoinServiceConnection({ id: serviceDID, url: serviceURL }),
       gateway: gatewayServiceConnection(),
     };
-    const client = await Client.create({ principal, store, serviceConf });
+    const receiptsEndpoint = new URL(`${STORAGE_SERVICE_URL}/receipt/`)
+    const client = await Client.create({ principal, store, serviceConf, receiptsEndpoint });
     clientRef.current = client;
     return client;
   };
@@ -75,18 +84,55 @@ function useStorachaDecryptedDownload() {
     setDecryptedContent('');
     try {
       const client = await getOrCreateStorachaClient();
+      // Acquire authManager from centralized services if available
+      let authManager = services?.authManager;
+      if (!authManager) {
+        const s = await setupServices();
+        authManager = s?.authManager;
+      }
       const encryptedClient = await createEncryptionClient({
         storachaClient: client,
-        cryptoAdapter: new BrowserCryptoAdapter(),
-        litClient,
+        cryptoAdapter: createGenericLitAdapter(litClient, authManager),
       });
-      const signer = {
-        pkpPublicKey: primaryPKP.pkpPublicKey,
-        authMethod: authMethod,
+
+      const res = await extract(delegation)
+      if (res.error) {
+        throw new Error(`Failed to extract delegation: ${res.error.message}`)
       }
-      console.log('Signer:', signer);
-      const result = await encryptedClient.retrieveAndDecryptFile(signer, cid, delegation);
-      const reader = result.getReader()
+      const decryptDelegation = res.ok
+
+      const decryptionCapability = decryptDelegation.capabilities.find(
+        (c) => c.can === 'space/content/decrypt'
+      )
+      if (!decryptionCapability) {
+        throw new Error('Failed to find decryption capability')
+      }
+
+      const spaceDID = /** @type {`did:key:${string}`} */ (
+        decryptionCapability.with
+      )
+
+      const decryptionConfig = {
+        pkpPublicKey: primaryPKP.pkpPublicKey,
+        authData: authMethod,
+        decryptDelegation: decryptDelegation,
+        spaceDID
+      }
+
+      console.log('decryptionConfig:', decryptionConfig);
+
+      const paymentManager = await litClient.getPaymentManager({
+        account: primaryPKP.pkpEthAddress,
+      })
+
+      const balance = await paymentManager.getBalance({
+        userAddress: primaryPKP.pkpEthAddress,
+      })
+
+      console.log('Current Balance: ', balance.totalBalance)
+
+      const result = await encryptedClient.retrieveAndDecryptFile(cid, decryptionConfig);
+      const reader = result.stream.getReader()
       const decoder = new TextDecoder()
       let content = ''
 

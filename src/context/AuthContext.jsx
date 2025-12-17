@@ -1,14 +1,8 @@
 import { createContext, useContext, useState, useEffect, useRef } from 'react';
-import { LitNodeClient } from '@lit-protocol/lit-node-client';
-import GoogleProvider from '@lit-protocol/lit-auth-client/src/lib/providers/GoogleProvider';
-import { useGoogleOAuthRedirect } from '../hooks/useGoogleOAuthRedirect';
+import { GoogleAuthenticator } from '@lit-protocol/auth';
 import { useMintPKP } from '../hooks/useMintPKP';
-import { LIT_NETWORK, LIT_ABILITY } from '@lit-protocol/constants';
-import {
-  LitActionResource,
-  LitPKPResource,
-} from "@lit-protocol/auth-helpers";
-import { getLitNodeClient } from '../utils/lit';
+import { LIT_CONFIG } from '../utils/lit';
+import useLitServiceSetup from '../hooks/useLitServiceSetup';
 
 const AuthContext = createContext(null);
 
@@ -23,106 +17,122 @@ export function AuthProvider({ children }) {
   const [error, setError] = useState(null);
 
   // Refs - keep them together
-  const litNodeClientRef = useRef(null);
+  const litClientRef = useRef(null);
   const hasAuthenticated = useRef(false);
-
-  // OAuth hooks - keep them together
-  const { authMethod: primaryOAuthMethod, loading: primaryOAuthLoading, error: primaryOAuthError } = useGoogleOAuthRedirect(false);
-  const { authMethod: recoveryOAuthMethod, loading: recoveryOAuthLoading, error: recoveryOAuthError } = useGoogleOAuthRedirect(true);
 
   // Minting hooks - keep them together
   const { mintPKP: mintPrimaryPKP, loading: mintPrimaryLoading, error: mintPrimaryError } = useMintPKP(false);
   const { mintPKP: mintRecoveryPKP, loading: mintRecoveryLoading, error: mintRecoveryError } = useMintPKP(true);
 
-  // Update loading state based on all possible loading states
-  useEffect(() => {
-    setIsLoading(primaryOAuthLoading || recoveryOAuthLoading || mintPrimaryLoading || mintRecoveryLoading);
-  }, [primaryOAuthLoading, recoveryOAuthLoading, mintPrimaryLoading, mintRecoveryLoading]);
+  // Acquire Lit services via the centralized hook
+  const {
+    services,
+    isInitializing: servicesInitializing,
+    error: servicesError,
+    setupServices,
+    clearServices,
+    isReady: isServicesReady,
+  } = useLitServiceSetup({ autoSetup: true });
 
-  // Initialize Lit client
+  // Mirror the litClient into a ref for existing code paths that expect it
   useEffect(() => {
-    const initLitClient = async () => {
+    if (services && services.litClient) {
+      litClientRef.current = services.litClient;
+    }
+  }, [services]);
+
+  useEffect(() => {
+    if (servicesError) {
+      console.error('Failed to initialize Lit services:', servicesError);
+      setError(servicesError);
+    }
+  }, [servicesError]);
+
+  // Shared PKP minting handler
+  const handlePKPMinting = async (authMethod, pkp, mintFunction, setPKPFunction, storageKeys, isPrimary = true) => {
+    const pkpType = isPrimary ? 'primary' : 'recovery';
+    
+    console.log(`[AuthContext] Checking ${pkpType} PKP minting conditions:`, {
+      hasAuthMethod: !!authMethod,
+      hasPKP: !!pkp,
+      authMethodType: authMethod?.authMethodType,
+      hasAccessToken: !!authMethod?.accessToken,
+      hasAuthMethodId: !!authMethod?.authMethodId
+    });
+
+    if (authMethod && !pkp) {
       try {
-        const client = await getLitNodeClient();
-        litNodeClientRef.current = client;
-      } catch (err) {
-        console.error('Failed to initialize Lit client:', err);
-        setError(err);
-      }
-    };
+        console.log(`[AuthContext] Starting ${pkpType} PKP minting process`);
+        setIsLoading(true);
 
-    initLitClient();
-  }, []);
+        // Ensure litClient is available before minting. Prefer the services.litClient
+        // (acquired via useLitServiceSetup). If not yet initialized, attempt to
+        // initialize via setupServices().
+        let litClient = litClientRef.current;
+        if (!litClient) {
+          console.log('[AuthContext] litClient not found in ref, checking services...');
+          if (services && services.litClient) {
+            litClient = services.litClient;
+            litClientRef.current = litClient;
+          } else {
+            // Try to initialize services (this will no-op if already running)
+            try {
+              console.log('[AuthContext] litClient not found in services, initializing services...');
+              const s = await setupServices();
+              litClient = s.litClient;
+              litClientRef.current = litClient;
+            } catch (e) {
+              console.error('[AuthContext] Failed to acquire litClient before minting:', e);
+              throw e;
+            }
+          }
+        }
+
+        // Pass litClient to minting function
+        const mintedPKP = await mintFunction(authMethod, litClient);
+        console.log(`[AuthContext] ${isPrimary ? 'Primary' : 'Recovery'} PKP minted successfully:`, mintedPKP);
+        
+        setPKPFunction(mintedPKP);
+        
+        if (isPrimary) {
+          setIsAuthenticated(true);
+        }
+        
+        // Store PKP data in localStorage
+        localStorage.setItem(storageKeys.pkp, JSON.stringify(mintedPKP));
+        localStorage.setItem(storageKeys.authMethod, JSON.stringify(authMethod));
+      } catch (err) {
+        console.error(`[AuthContext] Failed to mint ${pkpType} PKP:`, err);
+        setError(err);
+      } finally {
+        setIsLoading(false);
+      }
+    }
+  };
 
   // Handle primary PKP minting
   useEffect(() => {
-    const handlePrimaryPKP = async () => {
-      console.log('Checking primary PKP minting conditions:', {
-        hasPrimaryOAuthMethod: !!primaryOAuthMethod,
-        hasPrimaryPKP: !!primaryPKP,
-        authMethodType: primaryOAuthMethod?.authMethodType,
-        hasAccessToken: !!primaryOAuthMethod?.accessToken
-      });
-
-      if (primaryOAuthMethod && !primaryPKP) {
-        try {
-          console.log('Starting primary PKP minting process');
-          setPrimaryAuthMethod(primaryOAuthMethod);
-          setIsLoading(true);
-
-          const pkp = await mintPrimaryPKP(primaryOAuthMethod);
-          console.log('Primary PKP minted successfully:', pkp);
-          
-          setPrimaryPKP(pkp);
-          setIsAuthenticated(true);
-          
-          // Store PKP data in localStorage
-          localStorage.setItem('primaryPKP', JSON.stringify(pkp));
-          localStorage.setItem('primaryAuthMethod', JSON.stringify(primaryOAuthMethod));
-        } catch (err) {
-          console.error('Failed to mint primary PKP:', err);
-          setError(err);
-        } finally {
-          setIsLoading(false);
-        }
-      }
-    };
-
-    handlePrimaryPKP();
-  }, [primaryOAuthMethod, primaryPKP, mintPrimaryPKP]);
+    handlePKPMinting(
+      primaryAuthMethod,
+      primaryPKP,
+      mintPrimaryPKP,
+      setPrimaryPKP,
+      { pkp: 'primaryPKP', authMethod: 'primaryAuthMethod' },
+      true
+    );
+  }, [primaryAuthMethod, primaryPKP, mintPrimaryPKP]);
 
   // Handle recovery PKP minting
   useEffect(() => {
-    const handleRecoveryPKP = async () => {
-      console.log('Checking recovery PKP minting conditions:', {
-        hasRecoveryOAuthMethod: !!recoveryOAuthMethod,
-        hasRecoveryPKP: !!recoveryPKP,
-        authMethodType: recoveryOAuthMethod?.authMethodType,
-        hasAccessToken: !!recoveryOAuthMethod?.accessToken
-      });
-
-      if (recoveryOAuthMethod && !recoveryPKP) {
-        try {
-          console.log('Starting recovery PKP minting process');
-          setRecoveryAuthMethod(recoveryOAuthMethod);
-          setIsLoading(true);
-
-          const pkp = await mintRecoveryPKP(recoveryOAuthMethod);
-          console.log('Recovery PKP minted successfully:', pkp);
-          setRecoveryPKP(pkp);
-          localStorage.setItem('recoveryPKP', JSON.stringify(pkp));
-          localStorage.setItem('recoveryAuthMethod', JSON.stringify(recoveryOAuthMethod));
-        } catch (err) {
-          console.error('Failed to mint recovery PKP:', err);
-          setError(err);
-        } finally {
-          setIsLoading(false);
-        }
-      }
-    };
-
-    handleRecoveryPKP();
-  }, [recoveryOAuthMethod, recoveryPKP, mintRecoveryPKP]);
+    handlePKPMinting(
+      recoveryAuthMethod,
+      recoveryPKP,
+      mintRecoveryPKP,
+      setRecoveryPKP,
+      { pkp: 'recoveryPKP', authMethod: 'recoveryAuthMethod' },
+      false
+    );
+  }, [recoveryAuthMethod, recoveryPKP, mintRecoveryPKP]);
 
   // Load PKP data from localStorage on mount
   useEffect(() => {
@@ -133,7 +143,8 @@ export function AuthProvider({ children }) {
         const storedPrimaryAuthMethod = localStorage.getItem('primaryAuthMethod');
         const storedRecoveryAuthMethod = localStorage.getItem('recoveryAuthMethod');
 
-        if (storedPrimaryPKP) {
+        if (storedPrimaryPKP && storedPrimaryPKP !== "undefined") {
+          console.log('primaryPKP found in localStorage: ', storedPrimaryPKP);
           setPrimaryPKP(JSON.parse(storedPrimaryPKP));
           setIsAuthenticated(true);
           hasAuthenticated.current = true;
@@ -158,44 +169,47 @@ export function AuthProvider({ children }) {
     loadPKPData();
   }, []);
 
-  // Setup functions
-  const setupPrimaryPKP = async () => {
+  // Shared setup function for PKP authentication
+  const setupPKP = async (isPrimary = true) => {
+    const pkpType = isPrimary ? 'primary' : 'recovery';
+    const setAuthMethod = isPrimary ? setPrimaryAuthMethod : setRecoveryAuthMethod;
+    
     try {
       setIsLoading(true);
       setError(null);
-      const litNodeClient = await getLitNodeClient();
-      console.log('Setting up primary PKP...');
-      const provider = new GoogleProvider({
-        litNodeClient,
-        redirectUri: window.location.origin + window.location.pathname,
-        state: '' // Empty string for primary to ensure no state is set
+      
+      console.log(`[AuthContext] Setting up ${pkpType} PKP with GoogleAuthenticator...`);
+      console.log('[AuthContext] Using Login Server:', LIT_CONFIG.loginServerUrl);
+      
+      // Use GoogleAuthenticator v8 API
+      const authData = await GoogleAuthenticator.authenticate(
+        LIT_CONFIG.loginServerUrl
+      );
+      
+      console.log(`[AuthContext] ✅ Google authentication successful (${isPrimary ? 'Primary' : 'Recovery'} PKP)`);
+      console.log('[AuthContext] AuthData received:', {
+        authMethodType: authData.authMethodType,
+        hasAccessToken: !!authData.accessToken,
+        hasAuthMethodId: !!authData.authMethodId
       });
-      await provider.signIn();
+      
+      // Store authData - this will trigger PKP minting via useEffect
+      setAuthMethod({
+        authMethodType: authData.authMethodType,
+        accessToken: authData.accessToken,
+        authMethodId: authData.authMethodId,
+      });
+      
     } catch (err) {
-      console.error('Failed to setup primary PKP:', err);
+      console.error(`[AuthContext] Failed to setup ${pkpType} PKP:`, err);
       setError(err);
       setIsLoading(false);
     }
   };
 
-  const setupRecoveryPKP = async () => {
-    try {
-      setIsLoading(true);
-      setError(null);
-      const litNodeClient = await getLitNodeClient();
-      console.log('Setting up recovery PKP...');
-      const provider = new GoogleProvider({
-        litNodeClient,
-        redirectUri: window.location.origin + window.location.pathname + '?flow=recovery', // Add custom query parameter
-        state: '' // Empty state to avoid conflicts
-      });
-      await provider.signIn();
-    } catch (err) {
-      console.error('Failed to setup recovery PKP:', err);
-      setError(err);
-      setIsLoading(false);
-    }
-  };
+  // Setup functions
+  const setupPrimaryPKP = () => setupPKP(true);
+  const setupRecoveryPKP = () => setupPKP(false);
 
   const logout = () => {
     setIsAuthenticated(false);
@@ -225,7 +239,13 @@ export function AuthProvider({ children }) {
     recoveryAuthMethod,
     setupPrimaryPKP,
     setupRecoveryPKP,
-    logout
+    logout,
+    // Lit services info
+    services,
+    isServicesReady,
+    setupServices,
+    clearServices,
+    servicesInitializing
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

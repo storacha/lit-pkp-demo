@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import useStorachaEncryptedUpload from '../hooks/useStorachaEncryptedUpload';
 import { useNavigate } from 'react-router-dom';
-import { getLitNodeClient } from '../utils/lit';
+import { useAuth } from '../context/AuthContext';
 
 // Spinner CSS (inline for simplicity)
 const spinnerStyle = {
@@ -42,6 +42,8 @@ export function EncryptFile() {
     loading, error, spaceDid, spaceName,
     loadDelegation, encryptAndUpload, setError
   } = useStorachaEncryptedUpload();
+
+  const { services, setupServices } = useAuth();
 
   const navigate = useNavigate();
 
@@ -93,7 +95,12 @@ export function EncryptFile() {
   // Step 3: Encrypt and upload
   const handleEncryptAndUpload = async () => {
     try {
-      const litClient = await getLitNodeClient();
+      // Prefer centralized litClient from AuthContext services
+      let litClient = services?.litClient;
+      if (!litClient) {
+        const s = await setupServices();
+        litClient = s?.litClient;
+      }
       const uploadedCid = await encryptAndUpload(file, litClient);
       navigate("/upload-success", { state: { cid: uploadedCid.toString() } });
     } catch (err) {

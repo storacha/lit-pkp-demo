@@ -36,10 +36,6 @@ cp .env.example .env
 ```
 Edit `.env` with your credentials:
 ```
-# Lit Protocol configuration
-VITE_LIT_RELAY_API_KEY=your_lit_relay_api_key
-VITE_WALLET_PK="test"
-
 # Storacha configuration
 VITE_AGENT_PK=your_storacha_agent_private_key
 VITE_DELEGATION_CAR_BASE64=your_base64_encoded_delegation
@@ -76,7 +72,7 @@ pnpm dev
 ## Limitations
 
 - Currently supports Google OAuth only
-- Requires Lit Relay API Key
+- Requires Auth Service URL
 - PKP minting and decryption have associated costs (if running in mainnet)
 - Recovery setup is optional
 - Requires Storacha Agent private key

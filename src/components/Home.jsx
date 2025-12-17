@@ -34,6 +34,7 @@ export function Home() {
       await setupPrimaryPKP();
     } catch (error) {
       console.error("Sign in error:", error);
+    } finally {
       setIsSigningIn(false);
     }
   };
@@ -44,6 +45,7 @@ export function Home() {
       await setupRecoveryPKP();
     } catch (error) {
       console.error("Recovery setup error:", error);
+    } finally {
       setIsSettingUpRecovery(false);
     }
   };
